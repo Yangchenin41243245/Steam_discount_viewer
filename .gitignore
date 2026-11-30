@@ -1,0 +1,34 @@
+# Qt Creator 使用者設定
+*.pro.user
+*.pro.user.*
+CMakeLists.txt.user*
+*.autosave
+
+# 編譯輸出
+build/
+build-*/
+debug/
+release/
+Makefile*
+*.o
+*.obj
+*.exe
+*.dll
+moc_*.cpp
+ui_*.h
+qrc_*.cpp
+.qmake.stash
+
+# CMake / Qt Creator 產生的建置檔案（in-source build）
+CMakeCache.txt
+CMakeCache.txt.prev
+CMakeFiles/
+cmake_install.cmake
+.cmake/
+.qt/
+.qtc_clangd/
+.qtcreator/
+qtcsettings.cmake
+*_autogen/
+Testing/
+*.manifest

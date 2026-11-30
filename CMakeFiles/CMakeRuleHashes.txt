@@ -1,3 +1,0 @@
-# Hashes of file build rules.
-60d2fe31e3bbb7848a4f2b48c7d6cf1e CMakeFiles/Steam_discount_viewer_autogen
-3dfe7a88808997b26514da2953a27a04 Steam_discount_viewer_autogen/timestamp
