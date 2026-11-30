@@ -1,0 +1,93 @@
+﻿// ============================================================================
+// steam_viewer.h —— 主視窗
+//
+// 主視窗只做兩件事：
+//   1. 畫出介面、讀取使用者輸入的搜尋條件
+//   2. 接收 CheapSharkClient 送來的資料，填進表格和右側面板
+// 網路相關的事全部交給 m_client（CheapSharkClient）。
+// ============================================================================
+
+#ifndef STEAM_VIEWER_H
+#define STEAM_VIEWER_H
+
+#include <QMainWindow>
+#include <QHash>
+#include <QList>
+#include <QPixmap>
+#include "cheapsharkclient.h"   // 要用到 Deal、StoreInfo 的完整定義，所以要 include
+
+// 前置宣告：這些元件在 .h 裡只用到指標，真正的 #include 放在 .cpp（用 <QtWidgets> 一次引入）
+class QLineEdit;
+class QComboBox;
+class QSpinBox;
+class QCheckBox;
+class QPushButton;
+class QTableWidget;
+class QLabel;
+
+// QMainWindow 比 QWidget / QDialog 多了「狀態列 statusBar()」、選單列、工具列，
+// 而且中間要用 setCentralWidget() 放一個主要元件。
+class Steam_viewer : public QMainWindow
+{
+    Q_OBJECT
+
+public:
+    explicit Steam_viewer(QWidget *parent = nullptr);
+    ~Steam_viewer() override;
+
+private slots:
+    // ---- 使用者操作觸發的槽 ----
+    void startNewSearch();          // 按「搜尋」或在名稱欄按 Enter：從第 1 頁開始
+    void prevPage();                // 上一頁
+    void nextPage();                // 下一頁
+    void onCurrentRowChanged();     // 表格選到別的列 → 更新右側詳情
+    void openCurrentDeal();         // 雙擊列 / 按「前往商店頁面」→ 開瀏覽器
+
+    // ---- CheapSharkClient 的訊號觸發的槽（資料回來了）----
+    void onStoresReady(const QList<StoreInfo> &stores);
+    void onDealsReady(const QList<Deal> &deals, int pageNumber, int totalPages);
+    void onImageReady(const QString &url, const QPixmap &pixmap);
+    void onError(const QString &message);
+
+private:
+    // ---- 一般成員函式（不是槽，只在類別內部呼叫）----
+    void setupUi();                 // 建立所有元件和版面（建構函式太長，拆出來）
+    void requestPage(int page);     // 讀取畫面上的條件，請 client 去抓第 page 頁
+    void showDetail(int dealIndex); // 在右側顯示 m_deals[dealIndex]
+    void clearDetail();             // 清空右側
+    int  currentDealIndex() const;  // 目前選取的列，對應到 m_deals 的第幾筆
+    QString storeName(const QString &storeID) const;   // "1" → "Steam"
+
+    CheapSharkClient *m_client;     // 負責上網的物件
+
+    // ---- 搜尋條件區的元件 ----
+    QLineEdit   *m_titleEdit;       // 遊戲名稱
+    QComboBox   *m_storeCombo;      // 商店
+    QSpinBox    *m_priceSpin;       // 價格上限
+    QSpinBox    *m_ratingSpin;      // Steam 好評率下限
+    QSpinBox    *m_metaSpin;        // Metacritic 下限
+    QComboBox   *m_sortCombo;       // 排序方式
+    QCheckBox   *m_descCheck;       // 反向排序
+    QCheckBox   *m_onSaleCheck;     // 只顯示特價中
+    QPushButton *m_searchBtn;       // 搜尋
+
+    // ---- 結果區的元件 ----
+    QTableWidget *m_table;
+    QPushButton  *m_prevBtn;
+    QPushButton  *m_nextBtn;
+    QLabel       *m_pageLabel;      // 「第 1 / 20 頁」
+
+    // ---- 右側詳情的元件 ----
+    QLabel      *m_thumbLabel;      // 縮圖（QLabel 可以顯示文字，也可以 setPixmap 顯示圖片）
+    QLabel      *m_infoLabel;       // 文字資訊（用 HTML 排版）
+    QPushButton *m_buyBtn;
+
+    // ---- 資料 ----
+    QList<Deal>             m_deals;        // 目前這一頁的所有優惠
+    QHash<QString, QString> m_storeNames;   // 對照表：storeID → 商店名稱
+    QHash<QString, QPixmap> m_thumbCache;   // 快取：圖片網址 → 已下載的圖片（不重複下載）
+    QString m_currentThumb;                 // 右側「現在應該顯示」哪張圖的網址
+    int m_page = 0;                         // 目前第幾頁（從 0 算）
+    int m_totalPages = 0;                   // 總頁數
+};
+#endif // STEAM_VIEWER_H
