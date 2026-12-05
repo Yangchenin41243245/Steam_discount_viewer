@@ -1,27 +1,14 @@
-111111
-# Steam 打折遊戲搜尋 —— 程式原理說明
+# 多平台打折遊戲搜尋 —— 專案講解(此branch為測試用)
 
 ---
 
-## 1. 這個程式在做什麼？
+## 1. 本專案的目的？
 
 使用者在視窗上選好條件（商店、價格上限、好評率……），按下「搜尋」，程式就去 **CheapShark 網站**拿到目前打折的遊戲，顯示成表格。點一列可以看詳情和縮圖，雙擊可以開瀏覽器去商店頁面。
 
 ---
 
-## 2. 先搞懂三個名詞：API、HTTP、JSON
-
-### API：給程式用的網址
-
-一般網頁是給人看的（有排版、圖片、按鈕）；API 也是網址，但回傳的是**給程式讀的純資料**。
-
-**動手試試**：把下面這行貼到瀏覽器網址列：
-
-```
-https://www.cheapshark.com/api/1.0/deals?storeID=1&pageSize=2&onSale=1
-```
-
-你會看到一堆文字，那就是 API 的回答。我們的程式做的事，跟你剛剛用瀏覽器做的**一模一樣**，只是改由程式送出、由程式讀結果。
+## 2. API、HTTP、JSON
 
 ### 網址的組成
 
@@ -36,15 +23,13 @@ https://www.cheapshark.com/api/1.0/deals ? storeID=1 & pageSize=2 & onSale=1
 
 ### HTTP：問與答的規則
 
-瀏覽器（或我們的程式）送出一個**請求 (Request)**，伺服器回一個**回應 (Response)**。回應有三個部分：
-
 | 部分 | 內容 | 我們用來做什麼 |
 | --- | --- | --- |
 | 狀態碼 | `200` 成功、`404` 找不到、`429` 太頻繁 | 判斷有沒有成功（`checkReply`） |
 | 標頭 (Header) | 一些附加資訊 | 讀 `X-Total-Page-Count` 得到總頁數 |
 | 內容 (Body) | 真正的資料 | 讀出 JSON |
 
-我們只用 **GET** 請求，也就是「我要拿資料」。
+本專案只使用 **GET** 請求。
 
 ### JSON：資料的格式
 
@@ -102,64 +87,7 @@ Steam_discount_viewer/
 
 好處：之後要加 Steam API，就再寫一個 `SteamClient`，主視窗幾乎不用改。
 
----
-
-## 4. 最重要的觀念：非同步（為什麼要用訊號等資料）
-
-### 如果「同步」等會怎樣？
-
-直覺的寫法可能是這樣（**錯誤示範**）：
-
-```cpp
-QString data = 上網拿資料(網址);   // 等 3 秒……
-填進表格(data);
-```
-
-問題在於，等待網路回應的那 3 秒，程式卡在這一行，`main()` 裡的 `exec()` 事件迴圈就沒辦法處理任何事情：視窗不能拖、按鈕按不動、畫面不會重畫，Windows 還會顯示「沒有回應」。
-
-> 這和你在 BuiltinDialog 進度對話盒迴圈裡要呼叫 `qApp->processEvents()` 是同一個問題：程式一直佔著，事件迴圈就動不了。
-
-### Qt 的做法：先下單，好了再通知
-
-把它想成去速食店點餐，拿到一個**取餐呼叫器**：
-
-1. 點餐（送出請求）：`m_manager->get(request)`，**馬上**拿到呼叫器 `QNetworkReply*`
-2. 你回座位做別的事：函式直接結束，事件迴圈繼續處理滑鼠、重畫畫面
-3. 餐好了，呼叫器響（`reply` 發出 `finished` 訊號）
-4. 你去取餐（執行事先 connect 好的程式，讀資料、填表格）
-
-程式碼對應：
-
-```cpp
-QNetworkReply *reply = m_manager->get(request);          // ① 點餐，拿呼叫器（馬上回傳）
-
-connect(reply, &QNetworkReply::finished, this, [=]() {   // ② 登記「響了要做什麼」
-    // ④ 這裡面的程式「之後」才會執行
-    reply->deleteLater();
-    QJsonArray arr = QJsonDocument::fromJson(reply->readAll()).array();
-    ...
-    emit dealsReady(deals, page, totalPages);           // ⑤ 通知主視窗
-});
-// ③ 函式到這裡就結束了，資料還沒回來，畫面照常運作
-```
-
-### `[=]() { ... }` 這是什麼？
-
-這是 **lambda**，一個「沒有名字的小函式」，可以直接寫在 `connect` 裡，就不用另外在 `.h` 宣告一個槽。
-
-```
-[this, reply, page]   ( )          { ... }
-└─ 捕獲清單 ─┘         └參數┘      └內容┘
- lambda 裡要用到外面的哪些變數
-```
-
-為什麼要「捕獲」？因為 lambda 是**之後**才執行的，那時外面的函式早就結束、區域變數都消失了，所以要先把需要的值帶進去。
-
----
-
-## 5. 從按下「搜尋」到表格出現：完整流程
-
-照這個順序對照程式碼，就能看懂整個程式：
+## 4. 完整流程
 
 | 步驟 | 發生什麼事 | 程式碼位置 |
 | --- | --- | --- |
@@ -181,7 +109,7 @@ connect(reply, &QNetworkReply::finished, this, [=]() {   // ② 登記「響了�
 
 ---
 
-## 6. JSON 解析：一行一行看
+## 5. JSON 解析
 
 以 `fetchStores()` 為例，API 回傳：
 
@@ -209,7 +137,7 @@ for (const QJsonValue &v : arr) {                 // 一個一個元素看
 
 ---
 
-## 7. 介面版面
+## 6. 介面版面
 
 ```
 QMainWindow
@@ -232,7 +160,7 @@ QMainWindow
 
 ---
 
-## 8. 幾個小技巧（被問到要會解釋）
+## 7. 重點
 
 ### (1) `addItem(顯示文字, 隱藏資料)`
 
@@ -278,7 +206,7 @@ CheapShark 免費使用的條件，是把使用者導去商店時要經過它的
 
 ---
 
-## 9. CMakeLists.txt 改了什麼
+## 8. CMakeLists.txt 為此專案修改的部分
 
 ```cmake
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network)   # 多了 Network
@@ -301,7 +229,7 @@ target_link_libraries(Steam_discount_viewer PRIVATE
 
 ---
 
-## 10. 跟上課學過的對照
+## 9. 跟課程內容的對照
 
 | 上課學過的 | 在這個專案的哪裡 |
 | --- | --- |
@@ -320,22 +248,7 @@ target_link_libraries(Steam_discount_viewer PRIVATE
 
 ---
 
-## 11. 自己動手實驗（最快理解的方法）
-
-1. **用瀏覽器看原始資料**：把第 2 節的網址貼到瀏覽器，再試著改參數（`pageSize=5`、`upperPrice=10`），看結果怎麼變
-2. **印出程式實際送出的網址**：在 `fetchDeals()` 的 `url.setQuery(q);` 下面加一行
-
-   ```cpp
-   qDebug() << "送出請求：" << url.toString();
-   ```
-
-   執行後在 Qt Creator 下方的「應用程式輸出」就看得到，可以複製到瀏覽器對照
-3. **觀察非同步**：在 `requestPage()` 最後和 `onDealsReady()` 開頭各加一行 `qDebug() << "...";`，你會看到 `requestPage` 的那行**先印出來**，過一下子才印 `onDealsReady` 的那行
-4. **故意弄壞**：把 `API_BASE` 的網址改錯一個字，看狀態列出現什麼錯誤訊息（記得改回來）
-
----
-
-## 12. 常見問題
+## 10. 常見問題
 
 | 狀況 | 可能原因 / 解法 |
 | --- | --- |

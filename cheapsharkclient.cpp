@@ -1,7 +1,7 @@
 ﻿// ============================================================================
 // cheapsharkclient.cpp
 //
-// 每個 fetchXxx() 函式都是同一個套路（看懂一個就看懂全部）：
+// 每個 fetchXxx() 函式都是同一邏輯：
 //
 //   ① 組出網址            QUrl url("https://...");
 //   ② 送出 GET 請求       QNetworkReply *reply = m_manager->get(request);
@@ -229,7 +229,7 @@ void CheapSharkClient::fetchDeals(const DealQuery &query)
 }
 
 // ============================================================================
-// 下載縮圖 —— 和上面一樣的套路，只是回來的不是 JSON，而是圖片的二進位資料
+// 下載縮圖 —— 和上面一樣，只是回來的不是 JSON，而是圖片的二進位資料
 // ============================================================================
 void CheapSharkClient::fetchImage(const QString &url)
 {
