@@ -1,12 +1,11 @@
 ﻿// ============================================================================
 // cheapsharkclient.h
 //
-// 這個檔案宣告「和 CheapShark 網站溝通」需要的所有東西：
+// 宣告「和 CheapShark 網站溝通」需要的所有東西：
 //   1. 三個資料結構 Deal / StoreInfo / DealQuery —— 用來裝資料
 //   2. CheapSharkClient 類別 —— 負責發出網路請求、把 JSON 轉成 Deal
 //
-// 設計重點：這個類別「完全不碰介面」。它只負責拿資料，拿到後用「訊號」
-// 通知別人；要怎麼顯示是主視窗 (Steam_viewer) 的事。這叫「關注點分離」，
+// 這個類別「完全不碰介面」。它只負責拿資料，拿到後用「訊號」通知別人；要怎麼顯示是主視窗 (Steam_viewer) 的事。
 // 好處是之後要加 Steam API 或換介面，都不用改到這裡。
 // ============================================================================
 
@@ -18,6 +17,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 // 前置宣告（和 Hellogui 的 class QPushButton; 同一招）：
@@ -58,6 +58,27 @@ struct StoreInfo
     QString id;                 // "1"
     QString name;               // "Steam"
     bool    active = true;      // 商店是否還在營運（關掉的不放進下拉選單）
+};
+
+// ----------------------------------------------------------------------------
+// GamePrice：一款遊戲「目前」的價格（給願望清單更新價格用）
+// 來源是 /games?ids=128,612，回傳的最外層是 { }，用 gameID 當名稱：
+//   { "128": { "info": {...}, "cheapestPriceEver": {...}, "deals": [ {...}, ... ] },
+//     "612": { ... } }
+// deals 是「各家商店的價格」，我們只取最便宜的那一家。
+// ----------------------------------------------------------------------------
+struct GamePrice
+{
+    QString gameID;
+    QString title;
+    QString steamAppID;
+    QString thumb;
+    QString storeID;            // 目前最便宜的商店
+    QString dealID;             // 那家商店的優惠代號（前往商店用）
+    double  salePrice = 0;      // 目前最低價
+    double  normalPrice = 0;    // 那家商店的原價
+    double  savings = 0;        // 折扣百分比
+    double  lowestEver = 0;     // 歷史最低價，0 = 沒有資料
 };
 
 // ----------------------------------------------------------------------------
@@ -103,6 +124,7 @@ public:
     void fetchStores();                         // 抓商店清單 → 完成後 emit storesReady
     void fetchDeals(const DealQuery &query);    // 搜尋優惠   → 完成後 emit dealsReady
     void fetchImage(const QString &url);        // 下載縮圖   → 完成後 emit imageReady
+    void fetchGames(const QStringList &gameIDs);// 查多款遊戲目前價格 → 全部完成後 emit gamesReady
 
     // CheapShark 免費使用的條件：把使用者導去商店時，要經過它的轉址連結。
     // static：不需要物件就能呼叫，寫法是 CheapSharkClient::redirectUrl(id)
@@ -113,6 +135,7 @@ signals:
     void storesReady(const QList<StoreInfo> &stores);
     void dealsReady(const QList<Deal> &deals, int pageNumber, int totalPages);
     void imageReady(const QString &url, const QPixmap &pixmap);
+    void gamesReady(const QList<GamePrice> &prices);   // 失敗的批次不會出現在 prices 裡
     void errorOccurred(const QString &message);
 
 private:

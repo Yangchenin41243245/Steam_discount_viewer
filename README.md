@@ -1,26 +1,18 @@
-# Steam 打折遊戲搜尋 —— 程式原理說明
+# 多平台打折遊戲搜尋 —— 專案講解(此branch為測試用)
 
 ---
 
-## 1. 這個程式在做什麼？
+## 1. 本專案的目的？
 
 使用者在視窗上選好條件（商店、價格上限、好評率……），按下「搜尋」，程式就去 **CheapShark 網站**拿到目前打折的遊戲，顯示成表格。點一列可以看詳情和縮圖，雙擊可以開瀏覽器去商店頁面。
 
+看中的遊戲可以加入**願望清單**，清單會存成本機的 JSON 檔，下次開啟還在，並且會自動查詢各家商店目前的最低價。
+
+選一款遊戲按「📈 價格歷史」，會另外開一個視窗，用 **IsThereAnyDeal API** 的資料畫出這款遊戲在 Steam 上的價格變化圖。
+
 ---
 
-## 2. 先搞懂三個名詞：API、HTTP、JSON
-
-### API：給程式用的網址
-
-一般網頁是給人看的（有排版、圖片、按鈕）；API 也是網址，但回傳的是**給程式讀的純資料**。
-
-**動手試試**：把下面這行貼到瀏覽器網址列：
-
-```
-https://www.cheapshark.com/api/1.0/deals?storeID=1&pageSize=2&onSale=1
-```
-
-你會看到一堆文字，那就是 API 的回答。我們的程式做的事，跟你剛剛用瀏覽器做的**一模一樣**，只是改由程式送出、由程式讀結果。
+## 2. API、HTTP、JSON
 
 ### 網址的組成
 
@@ -35,15 +27,13 @@ https://www.cheapshark.com/api/1.0/deals ? storeID=1 & pageSize=2 & onSale=1
 
 ### HTTP：問與答的規則
 
-瀏覽器（或我們的程式）送出一個**請求 (Request)**，伺服器回一個**回應 (Response)**。回應有三個部分：
-
 | 部分 | 內容 | 我們用來做什麼 |
 | --- | --- | --- |
 | 狀態碼 | `200` 成功、`404` 找不到、`429` 太頻繁 | 判斷有沒有成功（`checkReply`） |
 | 標頭 (Header) | 一些附加資訊 | 讀 `X-Total-Page-Count` 得到總頁數 |
 | 內容 (Body) | 真正的資料 | 讀出 JSON |
 
-我們只用 **GET** 請求，也就是「我要拿資料」。
+本專案只使用 **GET** 請求。
 
 ### JSON：資料的格式
 
@@ -83,7 +73,10 @@ Steam_discount_viewer/
 ├─ main.cpp                 建立視窗、進入事件迴圈（和之前所有專案一樣）
 ├─ steam_viewer.h / .cpp    主視窗：介面、讀取條件、顯示結果
 ├─ cheapsharkclient.h / .cpp 專門和 CheapShark 溝通：送請求、解析 JSON
-└─ CMakeLists.txt           加入了 Network 模組和 cheapsharkclient 兩個檔案
+├─ wishlist.h / .cpp        願望清單：讀寫本機 JSON 檔、加入 / 移除 / 更新價格
+├─ itadclient.h / .cpp      和 IsThereAnyDeal 溝通：查遊戲 ID、抓價格歷史、讀寫 API key
+├─ pricehistorydialog.h / .cpp 價格歷史圖表視窗（Qt Charts）
+└─ CMakeLists.txt           加入了 Network、Charts 模組和上面所有檔案
 ```
 
 **為什麼要拆成兩個類別？**
@@ -101,64 +94,9 @@ Steam_discount_viewer/
 
 好處：之後要加 Steam API，就再寫一個 `SteamClient`，主視窗幾乎不用改。
 
----
+`WishlistStore` 也是同樣的分工：只管資料和檔案，資料變了就 `emit changed()`，怎麼重畫是主視窗的事。
 
-## 4. 最重要的觀念：非同步（為什麼要用訊號等資料）
-
-### 如果「同步」等會怎樣？
-
-直覺的寫法可能是這樣（**錯誤示範**）：
-
-```cpp
-QString data = 上網拿資料(網址);   // 等 3 秒……
-填進表格(data);
-```
-
-問題在於，等待網路回應的那 3 秒，程式卡在這一行，`main()` 裡的 `exec()` 事件迴圈就沒辦法處理任何事情：視窗不能拖、按鈕按不動、畫面不會重畫，Windows 還會顯示「沒有回應」。
-
-> 這和你在 BuiltinDialog 進度對話盒迴圈裡要呼叫 `qApp->processEvents()` 是同一個問題：程式一直佔著，事件迴圈就動不了。
-
-### Qt 的做法：先下單，好了再通知
-
-把它想成去速食店點餐，拿到一個**取餐呼叫器**：
-
-1. 點餐（送出請求）：`m_manager->get(request)`，**馬上**拿到呼叫器 `QNetworkReply*`
-2. 你回座位做別的事：函式直接結束，事件迴圈繼續處理滑鼠、重畫畫面
-3. 餐好了，呼叫器響（`reply` 發出 `finished` 訊號）
-4. 你去取餐（執行事先 connect 好的程式，讀資料、填表格）
-
-程式碼對應：
-
-```cpp
-QNetworkReply *reply = m_manager->get(request);          // ① 點餐，拿呼叫器（馬上回傳）
-
-connect(reply, &QNetworkReply::finished, this, [=]() {   // ② 登記「響了要做什麼」
-    // ④ 這裡面的程式「之後」才會執行
-    reply->deleteLater();
-    QJsonArray arr = QJsonDocument::fromJson(reply->readAll()).array();
-    ...
-    emit dealsReady(deals, page, totalPages);           // ⑤ 通知主視窗
-});
-// ③ 函式到這裡就結束了，資料還沒回來，畫面照常運作
-```
-
-### `[=]() { ... }` 這是什麼？
-
-這是 **lambda**，一個「沒有名字的小函式」，可以直接寫在 `connect` 裡，就不用另外在 `.h` 宣告一個槽。
-
-```
-[this, reply, page]   ( )          { ... }
-└─ 捕獲清單 ─┘         └參數┘      └內容┘
- lambda 裡要用到外面的哪些變數
-```
-
-為什麼要「捕獲」？因為 lambda 是**之後**才執行的，那時外面的函式早就結束、區域變數都消失了，所以要先把需要的值帶進去。
-
----
-
-## 5. 從按下「搜尋」到表格出現：完整流程
-
-照這個順序對照程式碼，就能看懂整個程式：
+## 4. 完整流程
 
 | 步驟 | 發生什麼事 | 程式碼位置 |
 | --- | --- | --- |
@@ -180,7 +118,7 @@ connect(reply, &QNetworkReply::finished, this, [=]() {   // ② 登記「響了�
 
 ---
 
-## 6. JSON 解析：一行一行看
+## 5. JSON 解析
 
 以 `fetchStores()` 為例，API 回傳：
 
@@ -208,7 +146,164 @@ for (const QJsonValue &v : arr) {                 // 一個一個元素看
 
 ---
 
-## 7. 介面版面
+## 5.1 願望清單：把 JSON 寫進檔案
+
+上一節是「讀」別人給的 JSON，願望清單則是我們自己「寫」JSON 存到硬碟，下次開啟再讀回來。
+
+### 檔案在哪裡？
+
+```
+C:\Users\<使用者>\AppData\Roaming\Steam_discount_viewer\wishlist.json
+```
+
+由 `QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)` 決定，資料夾名稱來自 `main.cpp` 裡的 `setApplicationName()`。
+
+### 檔案內容
+
+```json
+{
+    "version": 1,
+    "items": [
+        {
+            "gameID": "128",
+            "title": "BioShock",
+            "storeID": "27",
+            "dealID": "sih7CO1q...",
+            "salePrice": 3.92,
+            "normalPrice": 19.99,
+            "savings": 80.39,
+            "lowestEver": 3.5,
+            "priceWhenAdded": 19.99,
+            "addedAt": "2026-12-16T15:58:29",
+            "lastChecked": "2026-12-16T15:58:30",
+            "steamAppID": "7670",
+            "thumb": "https://..."
+        }
+    ]
+}
+```
+
+- 用 **`gameID`** 判斷是不是同一款遊戲，而不是 `dealID`：`dealID` 是「某家商店的某次優惠」，換商店或優惠結束都會變
+- 最外層多包一層 `version`，之後改格式時可以分辨新舊檔案
+- 時間用 ISO 8601 文字存，用記事本打開也看得懂
+
+### 寫入 JSON（和讀取剛好反過來）
+
+```cpp
+QJsonObject o;
+o["title"]     = item.title;          // 寫入：obj["名稱"] = 值
+o["salePrice"] = item.salePrice;
+
+QJsonArray arr;
+arr.append(o);
+
+QJsonObject root;
+root["version"] = 1;
+root["items"]   = arr;
+
+QSaveFile file(path);
+file.open(QIODevice::WriteOnly);
+file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));   // Indented = 有縮排
+file.commit();
+```
+
+- **`QSaveFile`** 會先寫到暫存檔，`commit()` 時才換掉舊檔。寫到一半當機，舊檔也不會壞
+- 讀檔時如果 JSON 格式錯誤，會先把壞掉的檔案備份成 `wishlist.json.bak`，再用空清單開始，避免把使用者的資料蓋掉
+- 每次加入 / 移除 / 更新價格後**立刻存檔**
+
+### 更新價格：`/games?ids=`
+
+```
+https://www.cheapshark.com/api/1.0/games?ids=128,612
+```
+
+回傳的最外層是 `{ }`，**名稱就是 gameID**，所以要用迭代器一個一個看：
+
+```cpp
+const QJsonObject root = QJsonDocument::fromJson(raw).object();
+for (auto it = root.begin(); it != root.end(); ++it) {
+    QString gameID = it.key();                    // "128"
+    QJsonObject game = it.value().toObject();     // { "info": ..., "deals": [ ... ] }
+}
+```
+
+- `deals` 陣列是各家商店的價格，程式從中挑出最便宜的一家
+- API 一次最多 25 個 id，超過時 `fetchGames` 會拆成多個請求，全部回來後才 `emit gamesReady` 一次
+- 程式啟動時會自動更新一次，也可以按「願望清單」分頁的「更新價格」
+
+### 介面
+
+- 搜尋結果和願望清單是左側的兩個分頁（`QTabWidget`），右側詳情共用
+- 右側的「☆ 加入願望清單 / ★ 從願望清單移除」按鈕會依狀態切換
+- 搜尋結果表格的 ★ 欄表示這款已經在清單裡
+- 願望清單表格裡，比加入時便宜的價格會顯示為綠色，達到歷史最低價時會加粗
+
+---
+
+## 5.2 價格歷史：IsThereAnyDeal API + Qt Charts
+
+CheapShark 只有「目前價格」和一個「歷史最低價」，畫不出價格變化，所以價格歷史改用 [IsThereAnyDeal](https://isthereanydeal.com/) 的 API。
+
+### API key
+
+IsThereAnyDeal 需要 API key（到 <https://isthereanydeal.com/apps/my/> 申請）。
+
+- **key 不寫在程式碼裡**，否則一 commit 就公開在 GitHub 上了
+- 第一次按「價格歷史」時程式會請你輸入，之後也可以從選單「設定 → IsThereAnyDeal API Key」修改
+- key 存在 `C:\Users\<使用者>\AppData\Roaming\Steam_discount_viewer\settings.json`
+- 送請求時 key 放在 HTTP 標頭 `ITAD-API-Key`，不放在網址裡
+
+### 兩個請求接力
+
+```
+① GET /games/lookup/v1?appid=1145360
+   → { "found": true, "game": { "id": "018d937f-33f0-...", "title": "Hades" } }
+
+② GET /games/history/v2?id=018d937f-33f0-...&country=US&shops=61&since=2025-12-16T00:00:00Z
+   → [ { "timestamp": "2026-11-24T19:17:46+01:00",
+         "shop": { "id": 61, "name": "Steam" },
+         "deal": { "price": { "amount": 6.24, "currency": "USD" },
+                   "regular": { "amount": 24.99, "currency": "USD" }, "cut": 75 } }, ... ]
+```
+
+- ① 把 Steam AppID 換成 IsThereAnyDeal 自己的遊戲 ID。查過的會記在 `m_idCache`，同一款遊戲不會重複查
+- ② 的請求寫在 ① 的 lambda 裡面，① 回來才送 ②
+- `shops=61` 代表只要 Steam；`country=US` 拿美金價格（改成 `TW` 就是台幣）
+- **不帶 `since` 的話只會回傳最近 3 個月**，所以程式一定會帶上
+- 回傳順序是新的在前，程式用 `std::sort` 排成舊的在前，方便畫圖
+- `deal` 是 `null` 時代表商店下架了，畫圖時線會在這裡斷開
+
+### 請求編號
+
+`ItadClient` 是整個程式共用的，可能同時開好幾個圖表視窗，使用者也可能快速切換時間範圍。所以 `fetchSteamHistory()` 會回傳一個**請求編號**，結果的訊號也會帶上同一個編號，每個視窗只處理自己最後一次送出的那個請求，跟 `m_currentThumb` 防止「A 遊戲配 B 的圖」是同一個概念。
+
+### 畫成階梯線
+
+API 給的是「價格**變動**紀錄」，不是每天一筆。11/24 變成 $6.24、12/01 變回 $24.99，代表這段期間一直是 $6.24。直接把點連起來的話，兩點之間會變成斜線，所以每遇到新價格，先用舊價格在同一個時間點多放一個點：
+
+```
+$24.99 ─────┐           ┌──────
+            │           │
+$6.24       └───────────┘
+          11/24       12/01
+```
+
+### Qt Charts 結構
+
+```
+QChartView（元件，放進 Layout）
+└─ QChart
+   ├─ QLineSeries（售價：綠色實線；原價：灰色虛線）
+   ├─ QDateTimeAxis（X 軸，值是「從 1970/1/1 起的毫秒數」）
+   └─ QValueAxis（Y 軸，setLabelFormat("$%.2f")、applyNiceNumbers() 讓刻度整齊）
+```
+
+- 視窗用 `show()` 開啟（非強制回應），開著時主視窗照常可以操作。設定 `WA_DeleteOnClose` 後，關閉時會自動 delete
+- 依 IsThereAnyDeal 的使用條款，視窗下方會註明資料來源並附上連結
+
+---
+
+## 6. 介面版面
 
 ```
 QMainWindow
@@ -216,11 +311,16 @@ QMainWindow
    └─ QVBoxLayout mainLayout（由上到下）
       ├─ QGroupBox「搜尋條件」
       │   └─ QGridLayout（3 列 × 6 欄：標籤 + 輸入元件）
-      ├─ QSplitter（左右可拖曳）
-      │   ├─ QTableWidget（結果表格）
-      │   └─ QGroupBox「詳細資訊」
-      │       └─ QVBoxLayout（縮圖 / 文字 / 按鈕）
-      └─ QHBoxLayout（彈簧 + 上一頁 + 頁數 + 下一頁 + 彈簧）
+      └─ QSplitter（左右可拖曳）
+          ├─ QTabWidget（分頁）
+          │   ├─「搜尋結果」QVBoxLayout
+          │   │   ├─ QTableWidget（結果表格）
+          │   │   └─ QHBoxLayout（彈簧 + 上一頁 + 頁數 + 下一頁 + 彈簧）
+          │   └─「願望清單」QVBoxLayout
+          │       ├─ QTableWidget（願望清單表格）
+          │       └─ QHBoxLayout（上次更新時間 + 彈簧 + 更新價格）
+          └─ QGroupBox「詳細資訊」
+              └─ QVBoxLayout（縮圖 / 文字 / 願望清單按鈕 / 價格歷史按鈕 / 前往商店按鈕）
 ```
 
 - 跟 DialogExample 一樣是 **Layout 嵌套**，只是多了兩個新元件：
@@ -231,7 +331,7 @@ QMainWindow
 
 ---
 
-## 8. 幾個小技巧（被問到要會解釋）
+## 7. 重點
 
 ### (1) `addItem(顯示文字, 隱藏資料)`
 
@@ -246,6 +346,15 @@ q.sortBy = m_sortCombo->currentData().toString();   // 拿到 "Savings"
 ### (2) 表格數字排序：`NumberItem`
 
 表格預設用**文字**排序，`"$9.99"` 會排在 `"$10.00"` 後面（因為 `'9' > '1'`）。所以寫了一個子類別，畫面顯示文字，另外藏一個數字，覆寫 `operator<` 改成比數字。
+
+另外，`setSortingEnabled(true)` 會**立刻依目前的排序欄重排一次**，而 Qt 預設的排序欄是第 0 欄（遊戲名稱）、Z→A。如果直接打開排序，API 依「排序」下拉選單排好的順序就會被打亂。所以填完資料後要先清掉排序欄：
+
+```cpp
+m_table->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);   // -1 = 不依任何欄排序
+m_table->setSortingEnabled(true);
+```
+
+這樣表格會維持 API 給的順序，使用者點欄位標題時才在這一頁裡重新排序；換頁或重新搜尋時，又會回到 API 的順序。
 
 ### (3) `Qt::UserRole`：在格子裡偷藏資料
 
@@ -277,10 +386,10 @@ CheapShark 免費使用的條件，是把使用者導去商店時要經過它的
 
 ---
 
-## 9. CMakeLists.txt 改了什麼
+## 8. CMakeLists.txt 為此專案修改的部分
 
 ```cmake
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network)   # 多了 Network
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network Charts)   # 多了 Network、Charts
 
 set(PROJECT_SOURCES
         main.cpp
@@ -288,11 +397,18 @@ set(PROJECT_SOURCES
         steam_viewer.h
         cheapsharkclient.cpp      # 新增
         cheapsharkclient.h        # 新增
+        wishlist.cpp              # 新增（願望清單）
+        wishlist.h                # 新增
+        itadclient.cpp            # 新增（IsThereAnyDeal）
+        itadclient.h
+        pricehistorydialog.cpp    # 新增（價格歷史圖表）
+        pricehistorydialog.h
 )
 
 target_link_libraries(Steam_discount_viewer PRIVATE
     Qt${QT_VERSION_MAJOR}::Widgets
     Qt${QT_VERSION_MAJOR}::Network                                        # 新增
+    Qt${QT_VERSION_MAJOR}::Charts                                         # 新增（價格歷史圖表）
 )
 ```
 
@@ -300,7 +416,7 @@ target_link_libraries(Steam_discount_viewer PRIVATE
 
 ---
 
-## 10. 跟上課學過的對照
+## 9. 跟課程內容的對照
 
 | 上課學過的 | 在這個專案的哪裡 |
 | --- | --- |
@@ -319,22 +435,7 @@ target_link_libraries(Steam_discount_viewer PRIVATE
 
 ---
 
-## 11. 自己動手實驗（最快理解的方法）
-
-1. **用瀏覽器看原始資料**：把第 2 節的網址貼到瀏覽器，再試著改參數（`pageSize=5`、`upperPrice=10`），看結果怎麼變
-2. **印出程式實際送出的網址**：在 `fetchDeals()` 的 `url.setQuery(q);` 下面加一行
-
-   ```cpp
-   qDebug() << "送出請求：" << url.toString();
-   ```
-
-   執行後在 Qt Creator 下方的「應用程式輸出」就看得到，可以複製到瀏覽器對照
-3. **觀察非同步**：在 `requestPage()` 最後和 `onDealsReady()` 開頭各加一行 `qDebug() << "...";`，你會看到 `requestPage` 的那行**先印出來**，過一下子才印 `onDealsReady` 的那行
-4. **故意弄壞**：把 `API_BASE` 的網址改錯一個字，看狀態列出現什麼錯誤訊息（記得改回來）
-
----
-
-## 12. 常見問題
+## 10. 常見問題
 
 | 狀況 | 可能原因 / 解法 |
 | --- | --- |
