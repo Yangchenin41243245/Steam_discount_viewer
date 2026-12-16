@@ -18,6 +18,8 @@ set(PROJECT_SOURCES
         steam_viewer.h
         cheapsharkclient.cpp
         cheapsharkclient.h
+        wishlist.cpp
+        wishlist.h
 )
 
 if(${QT_VERSION_MAJOR} GREATER_EQUAL 6)

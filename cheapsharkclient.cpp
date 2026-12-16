@@ -27,6 +27,8 @@
 #include <QNetworkRequest>
 #include <QUrlQuery>
 
+#include <memory>   // std::shared_ptr（fetchGames 的批次計數用）
+
 // 所有 API 網址的共同開頭
 static const char *API_BASE = "https://www.cheapshark.com/api/1.0";
 
@@ -247,4 +249,89 @@ void CheapSharkClient::fetchImage(const QString &url)
         if (pix.loadFromData(reply->readAll()))
             emit imageReady(url, pix);
     });
+}
+
+// ============================================================================
+// GET /games?ids=128,612,... —— 一次查多款遊戲目前的價格（願望清單用）
+//
+// API 規定一次最多 25 個 id，所以超過時要拆成好幾個請求（批次）。
+// 每個批次各自回來，全部回來之後才 emit 一次 gamesReady，
+// 主視窗就不用管「拆了幾批」。
+//
+// 回傳範例（注意最外層是 { }，名稱就是 gameID）：
+//   { "128": { "info": { "title": "BioShock", "steamAppID": "7670", "thumb": "..." },
+//              "cheapestPriceEver": { "price": "3.50", "date": 1792743769 },
+//              "deals": [ { "storeID": "27", "dealID": "...", "price": "3.92",
+//                           "retailPrice": "19.99", "savings": "80.39" }, ... ] } }
+// ============================================================================
+void CheapSharkClient::fetchGames(const QStringList &gameIDs)
+{
+    if (gameIDs.isEmpty()) {
+        emit gamesReady({});
+        return;
+    }
+
+    // 所有批次共用的「進度」：還剩幾批沒回來、已經收到的結果。
+    // 用 shared_ptr 包起來，每個 lambda 各複製一份指標，指到同一份資料；
+    // 最後一個 lambda 結束後，這份資料會自動釋放。
+    struct Progress {
+        int remaining = 0;
+        QList<GamePrice> results;
+    };
+    auto progress = std::make_shared<Progress>();
+
+    const int batchSize = 25;
+    progress->remaining = (gameIDs.size() + batchSize - 1) / batchSize;   // 無條件進位
+
+    for (int start = 0; start < gameIDs.size(); start += batchSize) {
+        // mid(起點, 長度)：取出這一批的 id，再用逗號接起來
+        const QStringList batch = gameIDs.mid(start, batchSize);
+        QUrlQuery q;
+        q.addQueryItem("ids", batch.join(','));
+        QUrl url(QString(API_BASE) + "/games");
+        url.setQuery(q);
+
+        QNetworkReply *reply = m_manager->get(makeRequest(url));
+        connect(reply, &QNetworkReply::finished, this, [this, reply, progress]() {
+            reply->deleteLater();
+
+            if (checkReply(reply, "更新願望清單價格")) {
+                // 最外層是 { }，所以用 .object()；再一個一個名稱（gameID）看
+                const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
+                for (auto it = root.begin(); it != root.end(); ++it) {
+                    const QJsonObject game = it.value().toObject();
+                    const QJsonObject info = game["info"].toObject();
+
+                    GamePrice p;
+                    p.gameID     = it.key();                         // 名稱本身就是 gameID
+                    p.title      = info["title"].toString();
+                    p.steamAppID = info["steamAppID"].toString();    // 可能是 null → 空字串
+                    p.thumb      = info["thumb"].toString();
+                    p.lowestEver = toNumber(game["cheapestPriceEver"].toObject()["price"]);
+
+                    // 在所有商店裡找最便宜的一家（不假設 API 已經排好序）
+                    const QJsonArray deals = game["deals"].toArray();
+                    bool found = false;
+                    for (const QJsonValue &v : deals) {
+                        const QJsonObject d = v.toObject();
+                        const double price = toNumber(d["price"]);
+                        if (!found || price < p.salePrice) {
+                            found         = true;
+                            p.salePrice   = price;
+                            p.normalPrice = toNumber(d["retailPrice"]);
+                            p.savings     = toNumber(d["savings"]);
+                            p.storeID     = d["storeID"].toString();
+                            p.dealID      = d["dealID"].toString();
+                        }
+                    }
+                    if (found)   // 沒有任何商店在賣，就不回報（保留舊資料）
+                        progress->results.append(p);
+                }
+            }
+
+            // 不管成功或失敗，這一批都算「回來了」
+            if (--progress->remaining == 0)
+                emit gamesReady(progress->results);
+        });
+    }
 }

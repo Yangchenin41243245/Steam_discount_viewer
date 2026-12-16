@@ -6,6 +6,8 @@
 
 使用者在視窗上選好條件（商店、價格上限、好評率……），按下「搜尋」，程式就去 **CheapShark 網站**拿到目前打折的遊戲，顯示成表格。點一列可以看詳情和縮圖，雙擊可以開瀏覽器去商店頁面。
 
+看中的遊戲可以加入**願望清單**，清單會存成本機的 JSON 檔，下次開啟還在，並且會自動查詢各家商店目前的最低價。
+
 ---
 
 ## 2. API、HTTP、JSON
@@ -69,7 +71,8 @@ Steam_discount_viewer/
 ├─ main.cpp                 建立視窗、進入事件迴圈（和之前所有專案一樣）
 ├─ steam_viewer.h / .cpp    主視窗：介面、讀取條件、顯示結果
 ├─ cheapsharkclient.h / .cpp 專門和 CheapShark 溝通：送請求、解析 JSON
-└─ CMakeLists.txt           加入了 Network 模組和 cheapsharkclient 兩個檔案
+├─ wishlist.h / .cpp        願望清單：讀寫本機 JSON 檔、加入 / 移除 / 更新價格
+└─ CMakeLists.txt           加入了 Network 模組和 cheapsharkclient、wishlist 的檔案
 ```
 
 **為什麼要拆成兩個類別？**
@@ -86,6 +89,8 @@ Steam_discount_viewer/
 - `CheapSharkClient` 完全不碰畫面，它只負責拿資料、轉成 `Deal`，再用訊號通知
 
 好處：之後要加 Steam API，就再寫一個 `SteamClient`，主視窗幾乎不用改。
+
+`WishlistStore` 也是同樣的分工：只管資料和檔案，資料變了就 `emit changed()`，怎麼重畫是主視窗的事。
 
 ## 4. 完整流程
 
@@ -137,6 +142,100 @@ for (const QJsonValue &v : arr) {                 // 一個一個元素看
 
 ---
 
+## 5.1 願望清單：把 JSON 寫進檔案
+
+上一節是「讀」別人給的 JSON，願望清單則是我們自己「寫」JSON 存到硬碟，下次開啟再讀回來。
+
+### 檔案在哪裡？
+
+```
+C:\Users\<使用者>\AppData\Roaming\Steam_discount_viewer\wishlist.json
+```
+
+由 `QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)` 決定，資料夾名稱來自 `main.cpp` 裡的 `setApplicationName()`。
+
+### 檔案內容
+
+```json
+{
+    "version": 1,
+    "items": [
+        {
+            "gameID": "128",
+            "title": "BioShock",
+            "storeID": "27",
+            "dealID": "sih7CO1q...",
+            "salePrice": 3.92,
+            "normalPrice": 19.99,
+            "savings": 80.39,
+            "lowestEver": 3.5,
+            "priceWhenAdded": 19.99,
+            "addedAt": "2026-12-16T15:58:29",
+            "lastChecked": "2026-12-16T15:58:30",
+            "steamAppID": "7670",
+            "thumb": "https://..."
+        }
+    ]
+}
+```
+
+- 用 **`gameID`** 判斷是不是同一款遊戲，而不是 `dealID`：`dealID` 是「某家商店的某次優惠」，換商店或優惠結束都會變
+- 最外層多包一層 `version`，之後改格式時可以分辨新舊檔案
+- 時間用 ISO 8601 文字存，用記事本打開也看得懂
+
+### 寫入 JSON（和讀取剛好反過來）
+
+```cpp
+QJsonObject o;
+o["title"]     = item.title;          // 寫入：obj["名稱"] = 值
+o["salePrice"] = item.salePrice;
+
+QJsonArray arr;
+arr.append(o);
+
+QJsonObject root;
+root["version"] = 1;
+root["items"]   = arr;
+
+QSaveFile file(path);
+file.open(QIODevice::WriteOnly);
+file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));   // Indented = 有縮排
+file.commit();
+```
+
+- **`QSaveFile`** 會先寫到暫存檔，`commit()` 時才換掉舊檔。寫到一半當機，舊檔也不會壞
+- 讀檔時如果 JSON 格式錯誤，會先把壞掉的檔案備份成 `wishlist.json.bak`，再用空清單開始，避免把使用者的資料蓋掉
+- 每次加入 / 移除 / 更新價格後**立刻存檔**
+
+### 更新價格：`/games?ids=`
+
+```
+https://www.cheapshark.com/api/1.0/games?ids=128,612
+```
+
+回傳的最外層是 `{ }`，**名稱就是 gameID**，所以要用迭代器一個一個看：
+
+```cpp
+const QJsonObject root = QJsonDocument::fromJson(raw).object();
+for (auto it = root.begin(); it != root.end(); ++it) {
+    QString gameID = it.key();                    // "128"
+    QJsonObject game = it.value().toObject();     // { "info": ..., "deals": [ ... ] }
+}
+```
+
+- `deals` 陣列是各家商店的價格，程式從中挑出最便宜的一家
+- API 一次最多 25 個 id，超過時 `fetchGames` 會拆成多個請求，全部回來後才 `emit gamesReady` 一次
+- 程式啟動時會自動更新一次，也可以按「願望清單」分頁的「更新價格」
+
+### 介面
+
+- 搜尋結果和願望清單是左側的兩個分頁（`QTabWidget`），右側詳情共用
+- 右側的「☆ 加入願望清單 / ★ 從願望清單移除」按鈕會依狀態切換
+- 搜尋結果表格的 ★ 欄表示這款已經在清單裡
+- 願望清單表格裡，比加入時便宜的價格會顯示為綠色，達到歷史最低價時會加粗
+
+---
+
 ## 6. 介面版面
 
 ```
@@ -145,11 +244,16 @@ QMainWindow
    └─ QVBoxLayout mainLayout（由上到下）
       ├─ QGroupBox「搜尋條件」
       │   └─ QGridLayout（3 列 × 6 欄：標籤 + 輸入元件）
-      ├─ QSplitter（左右可拖曳）
-      │   ├─ QTableWidget（結果表格）
-      │   └─ QGroupBox「詳細資訊」
-      │       └─ QVBoxLayout（縮圖 / 文字 / 按鈕）
-      └─ QHBoxLayout（彈簧 + 上一頁 + 頁數 + 下一頁 + 彈簧）
+      └─ QSplitter（左右可拖曳）
+          ├─ QTabWidget（分頁）
+          │   ├─「搜尋結果」QVBoxLayout
+          │   │   ├─ QTableWidget（結果表格）
+          │   │   └─ QHBoxLayout（彈簧 + 上一頁 + 頁數 + 下一頁 + 彈簧）
+          │   └─「願望清單」QVBoxLayout
+          │       ├─ QTableWidget（願望清單表格）
+          │       └─ QHBoxLayout（上次更新時間 + 彈簧 + 更新價格）
+          └─ QGroupBox「詳細資訊」
+              └─ QVBoxLayout（縮圖 / 文字 / 願望清單按鈕 / 前往商店按鈕）
 ```
 
 - 跟 DialogExample 一樣是 **Layout 嵌套**，只是多了兩個新元件：
@@ -175,6 +279,15 @@ q.sortBy = m_sortCombo->currentData().toString();   // 拿到 "Savings"
 ### (2) 表格數字排序：`NumberItem`
 
 表格預設用**文字**排序，`"$9.99"` 會排在 `"$10.00"` 後面（因為 `'9' > '1'`）。所以寫了一個子類別，畫面顯示文字，另外藏一個數字，覆寫 `operator<` 改成比數字。
+
+另外，`setSortingEnabled(true)` 會**立刻依目前的排序欄重排一次**，而 Qt 預設的排序欄是第 0 欄（遊戲名稱）、Z→A。如果直接打開排序，API 依「排序」下拉選單排好的順序就會被打亂。所以填完資料後要先清掉排序欄：
+
+```cpp
+m_table->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);   // -1 = 不依任何欄排序
+m_table->setSortingEnabled(true);
+```
+
+這樣表格會維持 API 給的順序，使用者點欄位標題時才在這一頁裡重新排序；換頁或重新搜尋時，又會回到 API 的順序。
 
 ### (3) `Qt::UserRole`：在格子裡偷藏資料
 
@@ -217,6 +330,8 @@ set(PROJECT_SOURCES
         steam_viewer.h
         cheapsharkclient.cpp      # 新增
         cheapsharkclient.h        # 新增
+        wishlist.cpp              # 新增（願望清單）
+        wishlist.h                # 新增
 )
 
 target_link_libraries(Steam_discount_viewer PRIVATE
