@@ -16,6 +16,7 @@
 #include <QPixmap>
 #include "cheapsharkclient.h"   // 要用到 Deal、StoreInfo 的完整定義，所以要 include
 #include "wishlist.h"           // 願望清單（WishlistStore、WishlistItem）
+#include "itadclient.h"         // IsThereAnyDeal（價格歷史）
 
 // 前置宣告：這些元件在 .h 裡只用到指標，真正的 #include 放在 .cpp（用 <QtWidgets> 一次引入）
 class QLineEdit;
@@ -46,6 +47,8 @@ private slots:
     void openCurrentDeal();         // 雙擊列 / 按「前往商店頁面」→ 開瀏覽器
     void toggleWishlist();          // 按「加入 / 移除願望清單」
     void refreshWishlistPrices();   // 按「更新價格」（啟動時也會自動做一次）
+    void openPriceHistory();        // 按「價格歷史」→ 開圖表視窗
+    bool askApiKey();               // 選單「設定 → IsThereAnyDeal API Key」；有輸入 key 回傳 true
 
     // ---- CheapSharkClient 的訊號觸發的槽（資料回來了）----
     void onStoresReady(const QList<StoreInfo> &stores);
@@ -65,6 +68,7 @@ private:
     void showWishDetail(const WishlistItem &item);   // 在右側顯示願望清單的一筆
     void showThumb(const QString &url);              // 右側縮圖：快取有就用，沒有就下載
     void updateWishButton();        // 依「目前這款在不在清單裡」切換按鈕文字
+    void updateHistoryButton();     // 有 Steam AppID 才能按「價格歷史」
     void fillWishTable();           // 把 m_wishlist 的資料填進願望清單表格
     void updateWishMarks();         // 搜尋結果表格的 ★ 欄
     bool isWishTabActive() const;   // 現在是不是在「願望清單」分頁
@@ -75,6 +79,7 @@ private:
 
     CheapSharkClient *m_client;     // 負責上網的物件
     WishlistStore    *m_wishlist;   // 負責願望清單讀寫的物件
+    ItadClient       *m_itad;       // 負責和 IsThereAnyDeal 溝通（價格歷史）
 
     // ---- 搜尋條件區的元件 ----
     QLineEdit   *m_titleEdit;       // 遊戲名稱
@@ -104,6 +109,7 @@ private:
     QLabel      *m_infoLabel;       // 文字資訊（用 HTML 排版）
     QPushButton *m_buyBtn;
     QPushButton *m_wishBtn;         // 加入 / 移除願望清單
+    QPushButton *m_historyBtn;      // 價格歷史
 
     // ---- 資料 ----
     QList<Deal>             m_deals;        // 目前這一頁的所有優惠
@@ -111,6 +117,8 @@ private:
     QHash<QString, QPixmap> m_thumbCache;   // 快取：圖片網址 → 已下載的圖片（不重複下載）
     QString m_currentThumb;                 // 右側「現在應該顯示」哪張圖的網址
     QString m_detailGameID;                 // 右側「現在顯示」的是哪款遊戲（gameID）
+    QString m_detailSteamAppID;             // 同上，Steam AppID（價格歷史要用）
+    QString m_detailTitle;                  // 同上，遊戲名稱（圖表視窗標題用）
     int m_page = 0;                         // 目前第幾頁（從 0 算）
     int m_totalPages = 0;                   // 總頁數
     bool m_refreshingPrices = false;        // 願望清單價格是否正在更新中（避免重複按）

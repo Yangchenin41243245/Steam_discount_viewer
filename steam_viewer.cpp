@@ -19,6 +19,7 @@
 
 #include <QtWidgets>          // 一次引入所有 Widgets 類別（和 BuiltinDialog 一樣）
 #include <QDesktopServices>   // openUrl()：用系統預設瀏覽器開網址
+#include "pricehistorydialog.h"
 
 // ----------------------------------------------------------------------------
 // NumberItem：會「照數值排序」的表格格子
@@ -67,6 +68,7 @@ Steam_viewer::Steam_viewer(QWidget *parent)
     : QMainWindow(parent)
     , m_client(new CheapSharkClient(this))   // parent = this，視窗關閉時自動釋放
     , m_wishlist(new WishlistStore(this))
+    , m_itad(new ItadClient(this))
 {
     setupUi();
 
@@ -92,6 +94,9 @@ Steam_viewer::Steam_viewer(QWidget *parent)
             QMessageBox::warning(this, "願望清單", loadError);
         });
     fillWishTable();
+
+    // IsThereAnyDeal 的 API key：從 AppData 的 settings.json 讀（沒有就等第一次按「價格歷史」時再問）
+    m_itad->setApiKey(ItadClient::loadApiKey());
 
     statusBar()->showMessage("正在讀取商店清單…");   // QMainWindow 內建的狀態列
     m_client->fetchStores();   // 送出請求，馬上回傳；結果回來後 onStoresReady 會被呼叫
@@ -238,11 +243,13 @@ void Steam_viewer::setupUi()
 
     m_buyBtn = new QPushButton("前往商店頁面");
     m_wishBtn = new QPushButton("加入願望清單");   // 文字會依狀態切換，見 updateWishButton()
+    m_historyBtn = new QPushButton("📈 價格歷史");
 
     QVBoxLayout *detailLayout = new QVBoxLayout;
     detailLayout->addWidget(m_thumbLabel);
     detailLayout->addWidget(m_infoLabel, 1);   // 第二個參數 1 = stretch，多出來的高度給它
     detailLayout->addWidget(m_wishBtn);
+    detailLayout->addWidget(m_historyBtn);
     detailLayout->addWidget(m_buyBtn);
 
     QGroupBox *detailBox = new QGroupBox("詳細資訊");
@@ -307,6 +314,7 @@ void Steam_viewer::setupUi()
     connect(m_nextBtn,   &QPushButton::clicked,     this, &Steam_viewer::nextPage);
     connect(m_buyBtn,    &QPushButton::clicked,     this, &Steam_viewer::openCurrentDeal);
     connect(m_wishBtn,   &QPushButton::clicked,     this, &Steam_viewer::toggleWishlist);
+    connect(m_historyBtn,&QPushButton::clicked,     this, &Steam_viewer::openPriceHistory);
     connect(m_refreshBtn,&QPushButton::clicked,     this, &Steam_viewer::refreshWishlistPrices);
     connect(m_table, &QTableWidget::itemSelectionChanged, this, &Steam_viewer::refreshDetail);
     // cellDoubleClicked 會帶 (row, column) 兩個參數，openCurrentDeal 沒有參數也能接：
@@ -317,6 +325,11 @@ void Steam_viewer::setupUi()
     connect(m_wishTable, &QTableWidget::cellDoubleClicked,    this, &Steam_viewer::openCurrentDeal);
     // 切換分頁時，右側改顯示「那一頁」選取的遊戲
     connect(m_tabs, &QTabWidget::currentChanged,              this, &Steam_viewer::refreshDetail);
+
+    // ---------- 選單列 ----------
+    // QMainWindow 內建 menuBar()。addAction 可以直接接一個 lambda 或槽
+    QMenu *settingsMenu = menuBar()->addMenu("設定");
+    settingsMenu->addAction("IsThereAnyDeal API Key…", this, &Steam_viewer::askApiKey);
 
     clearDetail();
     m_prevBtn->setEnabled(false);   // 還沒有資料，先停用分頁按鈕
@@ -552,8 +565,11 @@ void Steam_viewer::showDetail(int dealIndex)
 
     showThumb(d.thumb);
     m_detailGameID = d.gameID;
+    m_detailSteamAppID = d.steamAppID;
+    m_detailTitle = d.title;
     m_buyBtn->setEnabled(true);
     updateWishButton();
+    updateHistoryButton();
 }
 
 // 縮圖：三種情況（搜尋結果、願望清單共用）
@@ -580,7 +596,10 @@ void Steam_viewer::clearDetail()
     m_infoLabel->clear();
     m_buyBtn->setEnabled(false);          // 沒選遊戲時不能按「前往商店」
     m_detailGameID.clear();
+    m_detailSteamAppID.clear();
+    m_detailTitle.clear();
     updateWishButton();
+    updateHistoryButton();
 }
 
 void Steam_viewer::openCurrentDeal()
@@ -818,6 +837,57 @@ void Steam_viewer::showWishDetail(const WishlistItem &w)
 
     showThumb(w.thumb);
     m_detailGameID = w.gameID;
+    m_detailSteamAppID = w.steamAppID;
+    m_detailTitle = w.title;
     m_buyBtn->setEnabled(!w.dealID.isEmpty());
     updateWishButton();
+    updateHistoryButton();
+}
+
+// ============================================================================
+// 價格歷史（IsThereAnyDeal）
+// ============================================================================
+
+void Steam_viewer::updateHistoryButton()
+{
+    // 價格歷史是用 Steam AppID 去查的，沒有 AppID（例如不在 Steam 上賣）就不能按
+    const bool ok = !m_detailSteamAppID.isEmpty();
+    m_historyBtn->setEnabled(ok);
+    m_historyBtn->setToolTip(ok ? "查看這款遊戲在 Steam 上的價格變化" : "這款遊戲沒有 Steam AppID，無法查詢");
+}
+
+void Steam_viewer::openPriceHistory()
+{
+    if (m_detailSteamAppID.isEmpty())
+        return;
+    // 第一次使用還沒有 key：先請使用者輸入，取消就不開
+    if (!m_itad->hasApiKey() && !askApiKey())
+        return;
+
+    // 非強制回應視窗：new 出來用 show() 開，不用 exec()。
+    // WA_DeleteOnClose：使用者關掉視窗時自動 delete，不用自己管記憶體
+    PriceHistoryDialog *dlg = new PriceHistoryDialog(m_itad, m_detailSteamAppID, m_detailTitle, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+}
+
+bool Steam_viewer::askApiKey()
+{
+    bool ok = false;
+    // QInputDialog::getText：跳出一個只有一個輸入框的對話盒。
+    // Password 模式：輸入的字顯示成 ●，旁邊的人看不到 key
+    const QString key = QInputDialog::getText(
+        this, "IsThereAnyDeal API Key",
+        "請輸入 IsThereAnyDeal 的 API Key\n（到 https://isthereanydeal.com/apps/my/ 申請）：",
+        QLineEdit::Password, m_itad->apiKey(), &ok).trimmed();
+    if (!ok || key.isEmpty())
+        return false;
+
+    QString error;
+    if (!ItadClient::saveApiKey(key, &error))
+        QMessageBox::warning(this, "IsThereAnyDeal API Key", "無法儲存 API Key：" + error
+                             + "\n（這次執行期間仍可使用）");
+    m_itad->setApiKey(key);
+    statusBar()->showMessage("已儲存 IsThereAnyDeal API Key", 3000);
+    return true;
 }
