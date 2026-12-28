@@ -10,6 +10,8 @@
 
 選一款遊戲按「📈 價格歷史」，會另外開一個視窗，用 **IsThereAnyDeal API** 的資料畫出這款遊戲在 Steam 上的價格變化圖。
 
+按「🎬 觀看預告片」則會開啟播放器，直接串流播放 Steam 商店頁上的預告片（不需要 API key）。
+
 ---
 
 ## 2. API、HTTP、JSON
@@ -76,7 +78,9 @@ Steam_discount_viewer/
 ├─ wishlist.h / .cpp        願望清單：讀寫本機 JSON 檔、加入 / 移除 / 更新價格
 ├─ itadclient.h / .cpp      和 IsThereAnyDeal 溝通：查遊戲 ID、抓價格歷史、讀寫 API key
 ├─ pricehistorydialog.h / .cpp 價格歷史圖表視窗（Qt Charts）
-└─ CMakeLists.txt           加入了 Network、Charts 模組和上面所有檔案
+├─ steamclient.h / .cpp     和 Steam 商店溝通：查預告片清單
+├─ trailerdialog.h / .cpp   預告片播放器視窗（Qt Multimedia）
+└─ CMakeLists.txt           加入了 Network、Charts、Multimedia 模組和上面所有檔案
 ```
 
 **為什麼要拆成兩個類別？**
@@ -259,7 +263,7 @@ IsThereAnyDeal 需要 API key（到 <https://isthereanydeal.com/apps/my/> 申請
 ① GET /games/lookup/v1?appid=1145360
    → { "found": true, "game": { "id": "018d937f-33f0-...", "title": "Hades" } }
 
-② GET /games/history/v2?id=018d937f-33f0-...&country=US&shops=61&since=2025-12-16T00:00:00Z
+② GET /games/history/v2?id=018d937f-33f0-...&country=US&shops=61&since=2000-01-01T00:00:00Z
    → [ { "timestamp": "2026-11-24T19:17:46+01:00",
          "shop": { "id": 61, "name": "Steam" },
          "deal": { "price": { "amount": 6.24, "currency": "USD" },
@@ -270,6 +274,7 @@ IsThereAnyDeal 需要 API key（到 <https://isthereanydeal.com/apps/my/> 申請
 - ② 的請求寫在 ① 的 lambda 裡面，① 回來才送 ②
 - `shops=61` 代表只要 Steam；`country=US` 拿美金價格（改成 `TW` 就是台幣）
 - **不帶 `since` 的話只會回傳最近 3 個月**，所以程式一定會帶上
+- 不管選哪個時間範圍，程式都抓全部紀錄再自己裁切（`clipToRange`）：範圍一開始的價格是更早以前變的，只抓範圍內的紀錄會漏掉它
 - 回傳順序是新的在前，程式用 `std::sort` 排成舊的在前，方便畫圖
 - `deal` 是 `null` 時代表商店下架了，畫圖時線會在這裡斷開
 
@@ -303,6 +308,31 @@ QChartView（元件，放進 Layout）
 
 ---
 
+## 5.3 預告片：Steam 商店 + Qt Multimedia
+
+```
+GET https://store.steampowered.com/api/appdetails?appids=1145360&filters=movies
+→ { "1145360": { "success": true,
+                 "data": { "movies": [ { "name": "Hades - v1.0 Launch Trailer",
+                                         "hls_h264": "https://.../hls_264_master.m3u8", ... } ] } } }
+```
+
+- 不需要 API key，但這是 Steam 商店網頁自己用的端點，**沒有正式文件、格式可能會變，也有流量限制**。所以按下按鈕才查，查過的記在 `m_cache`
+- 影片是**串流**：`.m3u8` 是一份清單，列出一小段一小段的影片，播放器邊下載邊播。Steam 同時提供 HLS 和 DASH 兩種格式，Qt 打不開 DASH，所以用 HLS（`hls_h264`）
+
+```
+QMediaPlayer（下載、解碼、控制進度）
+├─ setVideoOutput → QVideoWidget（畫面，放進 Layout）
+└─ setAudioOutput → QAudioOutput（聲音，沒設定就沒有聲音）
+```
+
+- `setSource()`、`play()` 都是馬上回傳，載入好、播完、出錯都用訊號通知
+- 拖曳進度條時只更新時間文字，**放開才跳轉**，因為串流每跳一次都要重新下載
+- 快捷鍵：空白鍵 播放／暫停、←→ 倒退／快轉 5 秒、F 或雙擊畫面 全螢幕、Esc 離開全螢幕／關閉
+- 無法播放時，可以按「在 Steam 開啟」改用瀏覽器看
+
+---
+
 ## 6. 介面版面
 
 ```
@@ -320,7 +350,7 @@ QMainWindow
           │       ├─ QTableWidget（願望清單表格）
           │       └─ QHBoxLayout（上次更新時間 + 彈簧 + 更新價格）
           └─ QGroupBox「詳細資訊」
-              └─ QVBoxLayout（縮圖 / 文字 / 願望清單按鈕 / 價格歷史按鈕 / 前往商店按鈕）
+              └─ QVBoxLayout（縮圖 / 文字 / 願望清單按鈕 / 價格歷史按鈕 / 預告片按鈕 / 前往商店按鈕）
 ```
 
 - 跟 DialogExample 一樣是 **Layout 嵌套**，只是多了兩個新元件：
@@ -389,7 +419,7 @@ CheapShark 免費使用的條件，是把使用者導去商店時要經過它的
 ## 8. CMakeLists.txt 為此專案修改的部分
 
 ```cmake
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network Charts)   # 多了 Network、Charts
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network Charts Multimedia MultimediaWidgets)   # Widgets 以外的都是新增的
 
 set(PROJECT_SOURCES
         main.cpp
@@ -403,12 +433,18 @@ set(PROJECT_SOURCES
         itadclient.h
         pricehistorydialog.cpp    # 新增（價格歷史圖表）
         pricehistorydialog.h
+        steamclient.cpp           # 新增（Steam 商店）
+        steamclient.h
+        trailerdialog.cpp         # 新增（預告片播放器）
+        trailerdialog.h
 )
 
 target_link_libraries(Steam_discount_viewer PRIVATE
     Qt${QT_VERSION_MAJOR}::Widgets
     Qt${QT_VERSION_MAJOR}::Network                                        # 新增
     Qt${QT_VERSION_MAJOR}::Charts                                         # 新增（價格歷史圖表）
+    Qt${QT_VERSION_MAJOR}::Multimedia                                     # 新增（預告片播放）
+    Qt${QT_VERSION_MAJOR}::MultimediaWidgets                              # 新增（QVideoWidget）
 )
 ```
 
@@ -442,6 +478,8 @@ target_link_libraries(Steam_discount_viewer PRIVATE
 | 編譯錯誤：找不到 `QNetworkAccessManager` | CMake 沒有重新跑，在 Qt Creator 選「建置 → 執行 CMake」 |
 | 狀態列顯示 SSL / TLS 相關錯誤 | 在 `main()` 加 `qDebug() << QSslSocket::supportsSsl();` 檢查，若是 false 需要確認 Qt 的 TLS 外掛有沒有安裝 |
 | 「請求太頻繁」 | CheapShark 有流量限制，等它顯示的秒數後再試，不要狂按 |
+| CMake 錯誤：找不到 `Qt6Multimedia` | 用 Qt Maintenance Tool 安裝「Qt Multimedia」模組 |
+| 打包後的程式無法播放預告片 | 重新執行 `windeployqt`，把多媒體的 DLL 和 `multimedia` 外掛一起複製過去 |
 | 價格是美元 | CheapShark 只提供美元，台幣要等之後串 Steam API（`cc=tw`） |
 | 搜尋中文名稱找不到 | CheapShark 只有英文名稱 |
 

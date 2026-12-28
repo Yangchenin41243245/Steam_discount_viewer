@@ -135,6 +135,7 @@ signals:
     void storesReady(const QList<StoreInfo> &stores);
     void dealsReady(const QList<Deal> &deals, int pageNumber, int totalPages);
     void imageReady(const QString &url, const QPixmap &pixmap);
+    void imageFailed(const QString &url);              // 縮圖下載或解碼失敗
     void gamesReady(const QList<GamePrice> &prices);   // 失敗的批次不會出現在 prices 裡
     void errorOccurred(const QString &message);
 

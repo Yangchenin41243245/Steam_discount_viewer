@@ -78,9 +78,11 @@ PriceHistoryDialog::PriceHistoryDialog(ItadClient *itad, const QString &steamApp
 void PriceHistoryDialog::reload()
 {
     const int months = m_rangeCombo->currentData().toInt();
-    const QDateTime since = months > 0
-        ? QDateTime::currentDateTimeUtc().addMonths(-months)
-        : QDateTime(QDate(2000, 1, 1), QTime(0, 0), QTimeZone::UTC);   // 「全部」：從很早以前開始
+    m_rangeStart = months > 0 ? QDateTime::currentDateTimeUtc().addMonths(-months) : QDateTime();
+
+    // 不管選哪個範圍都抓全部紀錄：ITAD 只給「價格變動」，如果只抓範圍內的，
+    // 就不知道範圍一開始是多少錢（那個價格是更早以前變的）。收到後再由 clipToRange 裁切
+    const QDateTime since(QDate(2000, 1, 1), QTime(0, 0), QTimeZone::UTC);
 
     showMessage("載入中…");
     m_summaryLabel->clear();
@@ -96,12 +98,31 @@ void PriceHistoryDialog::onError(int requestId, const QString &message)
     showMessage(message);
 }
 
+// 只留下 start 之後的紀錄，並把 start 之前的「最後一筆」移到 start 當起點，
+// 因為那個價格一直維持到範圍開始的時候。points 必須由舊到新排好；start 無效 = 不裁切
+static QList<PricePoint> clipToRange(const QList<PricePoint> &points, const QDateTime &start)
+{
+    if (!start.isValid())
+        return points;
+
+    QList<PricePoint> result;
+    for (const PricePoint &p : points) {
+        if (p.time > start) {
+            result.append(p);
+        } else {
+            result = { p };              // 還沒到範圍內：只記住最新的一筆
+            result.first().time = start;
+        }
+    }
+    return result;
+}
+
 void PriceHistoryDialog::onHistoryReady(int requestId, const QString &title, const QList<PricePoint> &points)
 {
     if (requestId != m_requestId)
         return;
     Q_UNUSED(title);
-    drawChart(points);
+    drawChart(clipToRange(points, m_rangeStart));
 }
 
 // 換一張新的 QChart。setChart 不會刪掉舊的圖，要自己 delete
@@ -145,7 +166,7 @@ void PriceHistoryDialog::drawChart(const QList<PricePoint> &points)
     for (const PricePoint &p : points)
         anyAvailable = anyAvailable || p.available;
     if (!anyAvailable) {
-        showMessage("這段期間 Steam 上沒有價格變動紀錄\n（可能一直維持原價，或 Steam 沒有販售這款遊戲）");
+        showMessage("這段期間沒有 Steam 的價格紀錄\n（Steam 可能沒有販售這款遊戲）");
         return;
     }
 

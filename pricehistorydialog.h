@@ -12,6 +12,7 @@
 #ifndef PRICEHISTORYDIALOG_H
 #define PRICEHISTORYDIALOG_H
 
+#include <QDateTime>
 #include <QDialog>
 #include <QList>
 #include "itadclient.h"   // 要用到 PricePoint
@@ -41,6 +42,7 @@ private:
     ItadClient *m_itad;
     QString     m_steamAppID;
     int         m_requestId = 0;   // 最後一次送出的請求編號，舊的回應直接丟掉
+    QDateTime   m_rangeStart;      // 時間範圍的起點；無效 = 全部
 
     QLabel     *m_titleLabel;
     QComboBox  *m_rangeCombo;      // 時間範圍

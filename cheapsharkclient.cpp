@@ -170,7 +170,10 @@ void CheapSharkClient::fetchDeals(const DealQuery &query)
     q.addQueryItem("sortBy", query.sortBy);
     q.addQueryItem("desc", query.desc ? "1" : "0");
     // 下面這些是「有設定才加」，沒設定就不送，API 會當作不限
-    if (!query.title.isEmpty())   q.addQueryItem("title", query.title);
+    // 名稱是使用者自由輸入的：QUrlQuery 不會編碼「+」，伺服器會把它當成空白，
+    // 所以先用 toPercentEncoding 把特殊字元都編碼好（+ → %2B）
+    if (!query.title.isEmpty())
+        q.addQueryItem("title", QString::fromLatin1(QUrl::toPercentEncoding(query.title)));
     if (!query.storeID.isEmpty()) q.addQueryItem("storeID", query.storeID);
     if (query.upperPrice > 0)     q.addQueryItem("upperPrice", QString::number(query.upperPrice));
     if (query.minSteamRating > 0) q.addQueryItem("steamRating", QString::number(query.minSteamRating));
@@ -241,13 +244,18 @@ void CheapSharkClient::fetchImage(const QString &url)
     // 主視窗才知道「這張圖是哪一筆遊戲的」
     connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError)
-            return;   // 圖片失敗不重要，就不跳錯誤訊息了
+        // 圖片失敗不重要，不跳錯誤訊息，只通知主視窗把「載入中…」換掉
+        if (reply->error() != QNetworkReply::NoError) {
+            emit imageFailed(url);
+            return;
+        }
 
         // loadFromData：把下載到的 bytes（jpg/png）解碼成可以顯示的 QPixmap
         QPixmap pix;
         if (pix.loadFromData(reply->readAll()))
             emit imageReady(url, pix);
+        else
+            emit imageFailed(url);   // 下載成功，但內容不是看得懂的圖片
     });
 }
 
