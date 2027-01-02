@@ -51,6 +51,7 @@ private slots:
     void openCurrentDeal();         // 雙擊列 / 按「前往商店頁面」→ 開瀏覽器
     void toggleWishlist();          // 按「加入 / 移除願望清單」
     void refreshWishlistPrices();   // 按「更新價格」（啟動時也會自動做一次）
+    void openPriceComparison();     // 按「各平台比價」→ 查詢同款遊戲所有商店
     void openPriceHistory();        // 按「價格歷史」→ 開圖表視窗
     void openTrailer();             // 按「觀看預告片」→ 開播放器視窗
     bool askApiKey();               // 選單「設定 → IsThereAnyDeal API Key」；有輸入 key 回傳 true
@@ -117,6 +118,7 @@ private:
     QLabel      *m_infoLabel;       // 文字資訊（用 HTML 排版）
     QPushButton *m_buyBtn;
     QPushButton *m_wishBtn;         // 加入 / 移除願望清單
+    QPushButton *m_compareBtn;     // 各平台比價
     QPushButton *m_historyBtn;      // 價格歷史
     QPushButton *m_trailerBtn;      // 觀看預告片
 

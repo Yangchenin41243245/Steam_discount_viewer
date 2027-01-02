@@ -27,6 +27,10 @@
 #include <QNetworkRequest>
 #include <QUrlQuery>
 
+#include <QHash>
+#include <QTimer>
+#include <algorithm>
+#include <cmath>
 #include <memory>   // std::shared_ptr（fetchGames 的批次計數用）
 
 // 所有 API 網址的共同開頭
@@ -342,4 +346,115 @@ void CheapSharkClient::fetchGames(const QStringList &gameIDs)
                 emit gamesReady(progress->results);
         });
     }
+}
+
+// ============================================================================
+// 各平台比價：沿用願望清單的 /games?ids= 查詢，但保留所有商店的報價。
+// ============================================================================
+static bool readOfferNumber(const QJsonValue &value, double &number)
+{
+    bool ok = false;
+    if (value.isDouble()) {
+        number = value.toDouble();
+        ok = true;
+    } else if (value.isString()) {
+        number = value.toString().toDouble(&ok);
+    }
+    return ok && std::isfinite(number);
+}
+
+bool CheapSharkClient::parseComparison(const QByteArray &json, const QString &gameID,
+                                       GameComparison &result, QString &error)
+{
+    result = GameComparison();
+    error.clear();
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        error = "伺服器回傳的比價資料格式錯誤。";
+        return false;
+    }
+
+    const QJsonValue game = doc.object().value(gameID);
+    if (!game.isObject()) {
+        error = "找不到這款遊戲的比價資料。";
+        return false;
+    }
+
+    const QJsonObject obj = game.toObject();
+    const QJsonValue deals = obj.value("deals");
+    if (!deals.isArray()) {
+        error = "伺服器未提供有效的商店報價清單。";
+        return false;
+    }
+
+    // 不能把缺少或無效的 price 當成 0（免費），否則會錯誤標記最低價。
+    QHash<QString, StoreOffer> byStore;
+    for (const QJsonValue &value : deals.toArray()) {
+        const QJsonObject d = value.toObject();
+        StoreOffer offer;
+        offer.storeID = d.value("storeID").toString().trimmed();
+        offer.dealID = d.value("dealID").toString();
+        if (offer.storeID.isEmpty() || offer.dealID.isEmpty()
+            || !readOfferNumber(d.value("price"), offer.salePrice)
+            || !readOfferNumber(d.value("retailPrice"), offer.normalPrice)
+            || offer.salePrice < 0 || offer.normalPrice < 0
+            || !readOfferNumber(d.value("savings"), offer.savings)
+            || offer.savings < 0 || offer.savings > 100) {
+            error = "商店報價包含無效資料，暫時無法可靠比較。請稍後重試。";
+            return false;
+        }
+
+        // 若 API 同一商店回傳多筆報價，只保留其中價格最低的一筆。
+        const auto previous = byStore.constFind(offer.storeID);
+        if (previous == byStore.constEnd() || offer.salePrice < previous.value().salePrice)
+            byStore.insert(offer.storeID, offer);
+    }
+    result.title = obj.value("info").toObject().value("title").toString();
+    result.offers = byStore.values();
+    std::sort(result.offers.begin(), result.offers.end(),
+              [](const StoreOffer &a, const StoreOffer &b) {
+        if (a.salePrice != b.salePrice)
+            return a.salePrice < b.salePrice;
+        return a.storeID < b.storeID;
+    });
+    return true;
+}
+
+int CheapSharkClient::fetchComparison(const QString &gameID)
+{
+    const int requestId = m_nextComparisonId++;
+    if (gameID.isEmpty()) {
+        QTimer::singleShot(0, this, [this, requestId]() {
+            emit comparisonFailed(requestId, "缺少遊戲編號，無法比價。");
+        });
+        return requestId;
+    }
+
+    QUrl url(QString(API_BASE) + "/games");
+    QUrlQuery query;
+    query.addQueryItem("ids", gameID);
+    url.setQuery(query);
+    QNetworkReply *reply = m_manager->get(makeRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, requestId, gameID]() {
+        reply->deleteLater();
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 429) {
+            const QString wait = QString::fromLatin1(reply->rawHeader("Retry-After"));
+            emit comparisonFailed(requestId, wait.isEmpty()
+                ? QString("請求太頻繁，請稍後再試。")
+                : QString("請求太頻繁，請等待 %1 秒再試。").arg(wait));
+            return;
+        }
+        if (reply->error() != QNetworkReply::NoError) {
+            emit comparisonFailed(requestId, "讀取比價失敗：" + reply->errorString());
+            return;
+        }
+        GameComparison result;
+        QString error;
+        if (parseComparison(reply->readAll(), gameID, result, error))
+            emit comparisonReady(requestId, result);
+        else
+            emit comparisonFailed(requestId, error);
+    });
+    return requestId;
 }

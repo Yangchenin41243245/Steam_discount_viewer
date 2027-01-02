@@ -1,4 +1,50 @@
-# 多平台打折遊戲搜尋 —— 專案講解(此branch為測試用)
+﻿# 多平台打折遊戲搜尋 —— 專案講解(此branch為測試用)
+
+## 新增功能：同一款遊戲各平台比價
+
+1. 啟動程式（商店預設為「全部商店」，也可以自己篩選）。
+2. 在「搜尋結果」或「願望清單」選取一款遊戲。
+3. 按右側「各平台比價」。
+4. 比價視窗會顯示所有目前有報價的商店，依售價由低到高排列。
+   - 商店、原價、目前售價、折扣幅度、與最低價的價差。
+   - 最低價會以綠色標示，同價最低則會一起標示。
+   - 若 Steam 有報價，會顯示改買最便宜商店可以省多少。
+   - 選取一列按「前往選取商店」或雙擊該列即可打開購買頁面。
+   - 「重新查詢」可更新資料；網路失敗或沒有報價會顯示提示。
+5. 比價不需要 IsThereAnyDeal API Key，也不受主畫面的商店、只顯示特價等篩選條件限制。
+
+**注意：** 使用 CheapShark 的 PC 數位商店報價（USD），不是所有商店、主機平台或遊戲啟動器。商店名稱會由 API 取得；遊戲未上架時不會出現該店的價格。台灣實付價格、啟動平台、版本與購買區域限制請以商店頁面為準。
+
+### 比價程式架構
+
+- `steam_viewer.h/.cpp`：按鈕、選取遊戲與比價視窗入口。
+- `cheapsharkclient.h/.cpp`：以 CheapShark 的 `gameID` 查詢 `GET /games?ids=<gameID>`，使用該遊戲的 `deals` 陣列，而不是用名稱搜尋相似遊戲。每家商店保留最低報價，依售價排序。
+- `pricecomparisondialog.h/.cpp`：顯示報價、處理重新整理與購買連結。各視窗依請求編號接收結果，避免把不同遊戲的資料顯示到錯誤視窗。
+- 轉址沿用原本 `CheapSharkClient::redirectUrl()`，API 文件：https://apidocs.cheapshark.com/
+- 原本的願望清單、價格歷史與預告片功能沒有改變。
+
+### 本機測試
+
+原專案仍可使用 Qt Creator 開啟 `CMakeLists.txt`，選取已安裝 Widgets、Network、Charts、Multimedia、MultimediaWidgets 的 Qt Kit 後建置執行。
+
+若要執行新增的離線 JSON 測試，可在具有 Qt 開發套件的環境執行：
+
+```bash
+cmake -S . -B build-test -DBUILD_COMPARISON_TESTS=ON
+cmake --build build-test --target comparison_test --config Debug
+ctest --test-dir build-test -C Debug --output-on-failure
+```
+
+測試包含同一款遊戲識別、重複商店取最低、價格排序、同價最低、原價與免費遊戲、空資料、缺少遊戲 ID、錯誤 JSON 與不合法價格或連結。
+
+手動檢查：
+- 從搜尋結果與願望清單各開啟比價；選擇無 Steam AppID 的遊戲也應能比價。
+- 開啟兩款不同遊戲的比價視窗，確認不會互相顯示錯誤資料。
+- 點擊欄位排序、選取價格後開啟商店，確認連結對應所選列。
+- 斷網後重新查詢，確認顯示錯誤而非 0 元；恢復網路後可重試。
+
+--- 
+
 
 ---
 

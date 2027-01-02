@@ -13,6 +13,7 @@
 #define CHEAPSHARKCLIENT_H
 
 #include <QObject>
+#include <QByteArray>
 #include <QList>
 #include <QPixmap>
 #include <QPointer>
@@ -88,6 +89,22 @@ struct GamePrice
 //   https://www.cheapshark.com/api/1.0/deals?storeID=1&upperPrice=15&onSale=1
 // 預設值寫在後面（= 0、= true），沒設定的就用預設。
 // ----------------------------------------------------------------------------
+// 同一款遊戲在某一家商店的即時報價（美元）。
+struct StoreOffer
+{
+    QString storeID;
+    QString dealID;
+    double salePrice = 0;
+    double normalPrice = 0;
+    double savings = 0;
+};
+
+struct GameComparison
+{
+    QString title;
+    QList<StoreOffer> offers; // 每家商店一筆，依售價由低至高
+};
+
 struct DealQuery
 {
     QString title;              // 空字串 = 不限
@@ -126,6 +143,11 @@ public:
     void fetchImage(const QString &url);        // 下載縮圖   → 完成後 emit imageReady
     void fetchGames(const QStringList &gameIDs);// 查多款遊戲目前價格 → 全部完成後 emit gamesReady
 
+    int fetchComparison(const QString &gameID); // 每次回傳獨立請求編號
+    // 獨立解析函式，方便用固定 JSON 測試，不必連網。
+    static bool parseComparison(const QByteArray &json, const QString &gameID,
+                                GameComparison &result, QString &error);
+
     // CheapShark 免費使用的條件：把使用者導去商店時，要經過它的轉址連結。
     // static：不需要物件就能呼叫，寫法是 CheapSharkClient::redirectUrl(id)
     static QUrl redirectUrl(const QString &dealID);
@@ -137,6 +159,8 @@ signals:
     void imageReady(const QString &url, const QPixmap &pixmap);
     void imageFailed(const QString &url);              // 縮圖下載或解碼失敗
     void gamesReady(const QList<GamePrice> &prices);   // 失敗的批次不會出現在 prices 裡
+    void comparisonReady(int requestId, const GameComparison &result);
+    void comparisonFailed(int requestId, const QString &message);
     void errorOccurred(const QString &message);
 
 private:
@@ -152,6 +176,7 @@ private:
     // QPointer 是一種「聰明指標」：它指的物件被刪掉時，會自動變成 nullptr，
     // 所以 if (m_dealsReply) 可以安全判斷「它還在不在」，不會指到已刪除的記憶體。
     QPointer<QNetworkReply> m_dealsReply;
+    int m_nextComparisonId = 1;
 };
 
 #endif // CHEAPSHARKCLIENT_H

@@ -20,6 +20,7 @@
 #include <QtWidgets>          // 一次引入所有 Widgets 類別（和 BuiltinDialog 一樣）
 #include <QDesktopServices>   // openUrl()：用系統預設瀏覽器開網址
 #include "pricehistorydialog.h"
+#include "pricecomparisondialog.h"
 #include "trailerdialog.h"
 
 // ----------------------------------------------------------------------------
@@ -246,6 +247,7 @@ void Steam_viewer::setupUi()
 
     m_buyBtn = new QPushButton("前往商店頁面");
     m_wishBtn = new QPushButton("加入願望清單");   // 文字會依狀態切換，見 updateWishButton()
+    m_compareBtn = new QPushButton("各平台比價");
     m_historyBtn = new QPushButton("📈 價格歷史");
     m_trailerBtn = new QPushButton("🎬 觀看預告片");
 
@@ -253,6 +255,7 @@ void Steam_viewer::setupUi()
     detailLayout->addWidget(m_thumbLabel);
     detailLayout->addWidget(m_infoLabel, 1);   // 第二個參數 1 = stretch，多出來的高度給它
     detailLayout->addWidget(m_wishBtn);
+    detailLayout->addWidget(m_compareBtn);
     detailLayout->addWidget(m_historyBtn);
     detailLayout->addWidget(m_trailerBtn);
     detailLayout->addWidget(m_buyBtn);
@@ -319,6 +322,7 @@ void Steam_viewer::setupUi()
     connect(m_nextBtn,   &QPushButton::clicked,     this, &Steam_viewer::nextPage);
     connect(m_buyBtn,    &QPushButton::clicked,     this, &Steam_viewer::openCurrentDeal);
     connect(m_wishBtn,   &QPushButton::clicked,     this, &Steam_viewer::toggleWishlist);
+    connect(m_compareBtn, &QPushButton::clicked, this, &Steam_viewer::openPriceComparison);
     connect(m_historyBtn,&QPushButton::clicked,     this, &Steam_viewer::openPriceHistory);
     connect(m_trailerBtn,&QPushButton::clicked,     this, &Steam_viewer::openTrailer);
     connect(m_refreshBtn,&QPushButton::clicked,     this, &Steam_viewer::refreshWishlistPrices);
@@ -404,10 +408,8 @@ void Steam_viewer::onStoresReady(const QList<StoreInfo> &stores)
         if (s.active)
             m_storeCombo->addItem(s.name, s.id); // 營運中的才放進下拉選單
     }
-    // 預設選 Steam（storeID 是 "1"）。findData 依「隱藏資料」找是第幾項
-    const int steamIndex = m_storeCombo->findData(QString("1"));
-    if (steamIndex >= 0)
-        m_storeCombo->setCurrentIndex(steamIndex);
+    // 預設顯示全部商店，使用者仍可自行篩選 Steam 或其他商店。
+    m_storeCombo->setCurrentIndex(0);
 
     fillWishTable();    // 商店名稱有了，願望清單的「商店」欄重填一次（之前只能顯示編號）
     startNewSearch();   // 商店清單好了，自動做第一次搜尋
@@ -868,8 +870,20 @@ void Steam_viewer::showWishDetail(const WishlistItem &w)
 // 價格歷史（IsThereAnyDeal）
 // ============================================================================
 
+void Steam_viewer::openPriceComparison()
+{
+    if (m_detailGameID.isEmpty())
+        return;
+    auto *dlg = new PriceComparisonDialog(m_client, m_detailGameID, m_detailTitle, m_storeNames, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+}
+
 void Steam_viewer::updateSteamButtons()
 {
+    // 比價只需要 CheapShark 的 gameID，不需要 Steam AppID 或 ITAD API Key。
+    m_compareBtn->setEnabled(!m_detailGameID.isEmpty());
+    m_compareBtn->setToolTip(m_detailGameID.isEmpty() ? "請先選擇遊戲" : "比較這款遊戲在所有有報價商店的價格");
     // 價格歷史和預告片都是用 Steam AppID 去查的，沒有 AppID（例如不在 Steam 上賣）就不能按
     const bool ok = !m_detailSteamAppID.isEmpty();
     m_historyBtn->setEnabled(ok);

@@ -22,6 +22,8 @@ set(PROJECT_SOURCES
         wishlist.h
         itadclient.cpp
         itadclient.h
+        pricecomparisondialog.cpp
+        pricecomparisondialog.h
         pricehistorydialog.cpp
         pricehistorydialog.h
         steamclient.cpp
@@ -84,4 +86,16 @@ install(TARGETS Steam_discount_viewer
 
 if(QT_VERSION_MAJOR EQUAL 6)
     qt_finalize_executable(Steam_discount_viewer)
+endif()
+
+# 選用：固定 JSON 比價測試，不影響原本 GUI 的預設建置。
+option(BUILD_COMPARISON_TESTS "Build offline comparison tests" OFF)
+if(BUILD_COMPARISON_TESTS)
+    enable_testing()
+    add_executable(comparison_test
+        tests/comparison_test.cpp cheapsharkclient.cpp cheapsharkclient.h)
+    target_include_directories(comparison_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(comparison_test PRIVATE
+        Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network)
+    add_test(NAME comparison_parser COMMAND comparison_test)
 endif()
